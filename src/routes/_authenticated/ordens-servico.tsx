@@ -17,6 +17,7 @@ import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { AlertTriangle, ShieldCheck, Wrench, Plus, ChevronRight, Pencil, Trash2, Download } from "lucide-react";
 import { toast } from "sonner";
 import { useAuth } from "@/lib/auth";
+import { friendlyError } from "@/lib/errors";
 import { useConfirm } from "@/components/confirm-dialog";
 import { downloadXLSX } from "@/lib/export";
 
@@ -69,7 +70,7 @@ const STATUS_LABELS: Record<StatusOS, string> = {
 };
 
 function Page() {
-  const { canWrite } = useAuth();
+  const { canWrite, canOperateOS, canCreateOS } = useAuth();
   const qc = useQueryClient();
   const confirm = useConfirm();
   const [newOpen, setNewOpen] = useState(false);
@@ -134,7 +135,7 @@ function Page() {
     if (!ok) return;
 
     const { error } = await (supabase as any).from("ordens_servico").delete().eq("id", os.id);
-    if (error) return toast.error(error.message);
+    if (error) return toast.error(friendlyError(error));
     toast.success(`OS #${os.numero} excluída com sucesso`);
     qc.invalidateQueries({ queryKey: ["ordens_servico"] });
     qc.invalidateQueries({ queryKey: ["ativos"] });
@@ -203,7 +204,7 @@ function Page() {
             <Button size="sm" variant="outline" onClick={exportarOS} disabled={!rows?.length}>
               <Download className="h-4 w-4 mr-1" /> Exportar (XLSX)
             </Button>
-            {canWrite && (
+            {canCreateOS && (
               <Button size="sm" onClick={() => setNewOpen(true)}>
                 <Plus className="h-4 w-4 mr-1" /> Nova OS
               </Button>
@@ -217,14 +218,14 @@ function Page() {
           <div
             key={c.key}
             onDragOver={(e) => {
-              if (canWrite) {
+              if (canOperateOS) {
                 e.preventDefault();
                 e.dataTransfer.dropEffect = "move";
                 if (dragOverCol !== c.key) setDragOverCol(c.key);
               }
             }}
             onDragEnter={(e) => {
-              if (canWrite) {
+              if (canOperateOS) {
                 e.preventDefault();
                 setDragOverCol(c.key);
               }
@@ -237,7 +238,7 @@ function Page() {
               e.preventDefault();
               setDragOverCol(null);
               const osId = drag || e.dataTransfer.getData("text/plain");
-              if (osId && canWrite) {
+              if (osId && canOperateOS) {
                 moveTo(osId, c.key);
                 setDrag(null);
               }
@@ -254,7 +255,7 @@ function Page() {
               {grouped[c.key].map((os) => (
                 <Card
                   key={os.id}
-                  draggable={canWrite}
+                  draggable={canOperateOS}
                   onDragStart={(e) => {
                     setDrag(os.id);
                     e.dataTransfer.setData("text/plain", os.id);
@@ -264,7 +265,7 @@ function Page() {
                     setDrag(null);
                     setDragOverCol(null);
                   }}
-                  className="cursor-grab active:cursor-grabbing hover:border-primary/60 transition group relative"
+                  className={`${canOperateOS ? "cursor-grab active:cursor-grabbing" : ""} hover:border-primary/60 transition group relative`}
                 >
                   <CardContent className="p-3 space-y-2">
                     <div className="flex items-start justify-between gap-2">
@@ -358,7 +359,7 @@ function EditarOSDialog({ os, open, onOpenChange }: { os: OS; open: boolean; onO
       data_conclusao: status === "concluida" ? (os.data_conclusao || new Date().toISOString()) : null,
     };
     const { error } = await (supabase as any).from("ordens_servico").update(patch).eq("id", os.id);
-    if (error) return toast.error(error.message);
+    if (error) return toast.error(friendlyError(error));
     toast.success("Ordem de serviço atualizada com sucesso");
     qc.invalidateQueries({ queryKey: ["ordens_servico"] });
     qc.invalidateQueries({ queryKey: ["os", os.id] });
@@ -451,7 +452,7 @@ function NovaOSDialog({ open, onOpenChange }: { open: boolean; onOpenChange: (v:
       ativo_id: ativoId, descricao_defeito: descricao.trim(),
       prioridade, status: "aberta", aberto_por: userRes.user?.id ?? null,
     });
-    if (error) return toast.error(error.message);
+    if (error) return toast.error(friendlyError(error));
     toast.success("OS aberta — ativo movido para manutenção");
     qc.invalidateQueries({ queryKey: ["ordens_servico"] });
     qc.invalidateQueries({ queryKey: ["ativos"] });

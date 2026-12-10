@@ -13,8 +13,10 @@ interface AuthCtx {
   isGestor: boolean;
   isAuditoria: boolean;
   isTecnico: boolean;
+  isPadrao: boolean;
   canWrite: boolean;
   canOperateOS: boolean;
+  canCreateOS: boolean;
   signOut: () => Promise<void>;
 }
 
@@ -54,6 +56,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const isGestor = roles.includes("gestor_ti");
   const isAuditoria = roles.includes("auditoria");
   const isTecnico = roles.includes("tecnico");
+  const isPadrao = roles.includes("padrao");
 
   const value: AuthCtx = {
     session,
@@ -64,8 +67,10 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     isGestor,
     isAuditoria,
     isTecnico,
+    isPadrao,
     canWrite: isAdmin || isGestor,
     canOperateOS: isAdmin || isGestor || isTecnico,
+    canCreateOS: isAdmin || isGestor || isTecnico || isPadrao,
     signOut: async () => {
       await supabase.auth.signOut();
     },
