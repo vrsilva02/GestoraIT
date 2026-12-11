@@ -14,7 +14,7 @@ import { Input } from "@/components/ui/input";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Combobox } from "@/components/combobox";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
-import { AlertTriangle, ShieldCheck, Wrench, Plus, ChevronRight, Pencil, Trash2, Download } from "lucide-react";
+import { AlertTriangle, ShieldCheck, Wrench, Plus, ChevronRight, Pencil, Trash2, Download, Search, X } from "lucide-react";
 import { toast } from "sonner";
 import { useAuth } from "@/lib/auth";
 import { friendlyError } from "@/lib/errors";
@@ -44,7 +44,7 @@ type OS = {
   custo_total: number | null;
   aberto_por: string | null;
   observacoes?: string | null;
-  ativos?: { hostname: string; tipo: string; setor: string | null } | null;
+  ativos?: { hostname: string; tipo: string; setor: string | null; numero_patrimonio?: string | null } | null;
 };
 
 const COLS: { key: StatusOS; title: string; tone: string }[] = [
@@ -77,6 +77,7 @@ function Page() {
   const [editingOS, setEditingOS] = useState<OS | null>(null);
   const [drag, setDrag] = useState<string | null>(null);
   const [dragOverCol, setDragOverCol] = useState<StatusOS | null>(null);
+  const [busca, setBusca] = useState("");
   const [filters, setFilters] = useState({
     status: "todos",
     periodoInicio: "",
@@ -86,7 +87,7 @@ function Page() {
   const { data: rows } = useQuery({
     queryKey: ["ordens_servico", filters],
     queryFn: async () => {
-      let q = (supabase as any).from("ordens_servico").select("*, ativos(hostname, tipo, setor)");
+      let q = (supabase as any).from("ordens_servico").select("*, ativos(hostname, tipo, setor, numero_patrimonio)");
       if (filters.status !== "todos") q = q.eq("status", filters.status);
       if (filters.periodoInicio) q = q.gte("data_abertura", filters.periodoInicio);
       if (filters.periodoFim) q = q.lte("data_abertura", filters.periodoFim);
@@ -97,11 +98,37 @@ function Page() {
     },
   });
 
+  const filteredRows = useMemo(() => {
+    const q = busca.trim().toLowerCase();
+    if (!q) return rows ?? [];
+    const qSemHash = q.replace(/^#/, "");
+    return (rows ?? []).filter((r) => {
+      const numero = String(r.numero);
+      const osTag = `os #${numero}`;
+      const patrimonio = (r.ativos?.numero_patrimonio ?? "").toLowerCase();
+      const hostname = (r.ativos?.hostname ?? "").toLowerCase();
+      const descricao = (r.descricao_defeito ?? "").toLowerCase();
+      const observacoes = (r.observacoes ?? "").toLowerCase();
+      const setor = (r.ativos?.setor ?? "").toLowerCase();
+      return (
+        numero.includes(qSemHash) ||
+        osTag.includes(q) ||
+        patrimonio.includes(qSemHash) ||
+        hostname.includes(qSemHash) ||
+        descricao.includes(q) ||
+        descricao.includes(qSemHash) ||
+        observacoes.includes(q) ||
+        observacoes.includes(qSemHash) ||
+        setor.includes(qSemHash)
+      );
+    });
+  }, [rows, busca]);
+
   const grouped = useMemo(() => {
     const g: Record<StatusOS, OS[]> = { aberta: [], em_andamento: [], aguardando_peca: [], concluida: [], cancelada: [] };
-    (rows ?? []).forEach((r) => { if (g[r.status]) g[r.status].push(r); });
+    filteredRows.forEach((r) => { if (g[r.status]) g[r.status].push(r); });
     return g;
-  }, [rows]);
+  }, [filteredRows]);
 
   async function moveTo(id: string, novo: StatusOS) {
     const patch: any = { status: novo };
@@ -154,7 +181,7 @@ function Page() {
       "Data Abertura",
       "Data Conclusão",
     ];
-    const exportRows = (rows ?? []).map((os) => [
+    const exportRows = filteredRows.map((os) => [
       os.numero,
       os.ativos?.hostname ?? "—",
       os.ativos?.tipo ?? "—",
@@ -175,6 +202,25 @@ function Page() {
         description="Kanban de reparos. Ao abrir uma OS, o ativo entra em manutenção automaticamente; ao concluir, volta ao status anterior."
         actions={
           <div className="flex flex-wrap items-center gap-2">
+            <div className="relative w-56 sm:w-64">
+              <Search className="h-3.5 w-3.5 text-muted-foreground absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+              <Input
+                value={busca}
+                onChange={(e) => setBusca(e.target.value)}
+                placeholder="Buscar patrimônio ou chamado…"
+                className="h-8 pl-8 pr-7 text-xs"
+              />
+              {busca && (
+                <button
+                  type="button"
+                  onClick={() => setBusca("")}
+                  aria-label="Limpar busca"
+                  className="absolute right-2 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground"
+                >
+                  <X className="h-3.5 w-3.5" />
+                </button>
+              )}
+            </div>
             <div className="flex items-center gap-1.5 mr-2">
               <Input
                 type="date"
@@ -201,7 +247,7 @@ function Page() {
                 </SelectContent>
               </Select>
             </div>
-            <Button size="sm" variant="outline" onClick={exportarOS} disabled={!rows?.length}>
+            <Button size="sm" variant="outline" onClick={exportarOS} disabled={!filteredRows.length}>
               <Download className="h-4 w-4 mr-1" /> Exportar (XLSX)
             </Button>
             {canCreateOS && (

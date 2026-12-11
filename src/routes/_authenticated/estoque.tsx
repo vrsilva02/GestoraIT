@@ -42,6 +42,13 @@ type Movimentacao = {
   pecas_catalogo?: { nome: string } | null;
 };
 
+function formatMovQtd(tipo: MovTipo, quantidade: number): string {
+  if (tipo === "saida" || tipo === "troca") return `-${Math.abs(quantidade)}`;
+  if (quantidade < 0) return `${quantidade}`;
+  if (quantidade === 0) return "0";
+  return `+${quantidade}`;
+}
+
 function toneFor(saldo: number, minimo: number): { tone: "ok" | "warn" | "danger"; label: string } {
   if (saldo < minimo) return { tone: "danger", label: "Abaixo do mínimo" };
   if (saldo <= minimo * 1.2) return { tone: "warn", label: "Próximo do mínimo" };
@@ -98,7 +105,7 @@ function Page() {
       new Date(m.created_at).toLocaleString("pt-BR"),
       m.pecas_catalogo?.nome ?? "—",
       tipoLabel[m.tipo] ?? m.tipo,
-      `${m.tipo === "saida" || m.tipo === "troca" ? "-" : "+"}${m.quantidade}`,
+      formatMovQtd(m.tipo, m.quantidade),
       m.numero_serie ?? "—",
       m.origem === "auto_os" ? "Automática (OS)" : "Manual",
       m.observacao ?? "",
@@ -244,7 +251,7 @@ function Page() {
                         </Badge>
                       </TableCell>
                       <TableCell className="text-right tabular-nums">
-                        {m.tipo === "saida" || m.tipo === "troca" ? "-" : "+"}{m.quantidade}
+                        {formatMovQtd(m.tipo, m.quantidade)}
                       </TableCell>
                       <TableCell>
                         {m.origem === "auto_os" ? (
@@ -263,16 +270,16 @@ function Page() {
         </TabsContent>
       </Tabs>
 
-      <NovaMovDialog open={movOpen} onOpenChange={setMovOpen} />
+      <NovaMovDialog open={movOpen} onOpenChange={setMovOpen} saldos={saldo ?? []} />
     </>
   );
 }
 
-function NovaMovDialog({ open, onOpenChange }: { open: boolean; onOpenChange: (v: boolean) => void }) {
+function NovaMovDialog({ open, onOpenChange, saldos }: { open: boolean; onOpenChange: (v: boolean) => void; saldos: Saldo[] }) {
   const qc = useQueryClient();
   const [pecaId, setPecaId] = useState<string | null>(null);
   const [tipo, setTipo] = useState<"entrada" | "ajuste" | "troca">("entrada");
-  const [qtd, setQtd] = useState(1);
+  const [qtd, setQtd] = useState("1");
   const [custo, setCusto] = useState("");
   const [numeroSerie, setNumeroSerie] = useState("");
   const [obs, setObs] = useState("");
@@ -282,21 +289,37 @@ function NovaMovDialog({ open, onOpenChange }: { open: boolean; onOpenChange: (v
     queryFn: async () => ((await (supabase as any).from("pecas_catalogo").select("id, nome, custo_unitario").order("nome")).data ?? []) as Array<{ id: string; nome: string; custo_unitario: number | null }>,
   });
   const opts = useMemo(() => (pecas ?? []).map((p) => ({ value: p.id, label: p.nome })), [pecas]);
+  const saldoAtual = useMemo(
+    () => (pecaId ? (saldos.find((s) => s.peca_id === pecaId)?.saldo ?? 0) : null),
+    [pecaId, saldos],
+  );
 
   function reset() {
     setPecaId(null);
     setTipo("entrada");
-    setQtd(1);
+    setQtd("1");
     setCusto("");
     setNumeroSerie("");
     setObs("");
   }
   async function salvar() {
-    if (!pecaId || !qtd) return toast.error("Selecione a peça e a quantidade.");
+    if (!pecaId) return toast.error("Selecione a peça.");
+    const qtdTrim = qtd.trim();
+    if (qtdTrim === "") return toast.error("Informe a quantidade.");
+    const valor = Number(qtdTrim);
+    if (!Number.isFinite(valor) || !Number.isInteger(valor) || valor < 0) {
+      return toast.error("Informe uma quantidade válida (número inteiro maior ou igual a 0).");
+    }
+    if (tipo !== "ajuste" && valor <= 0) {
+      return toast.error("Para entrada ou troca, a quantidade deve ser maior que zero.");
+    }
+
+    const quantidadeMov = tipo === "ajuste" ? valor - (saldoAtual ?? 0) : valor;
+
     const payload: Record<string, any> = {
       peca_id: pecaId,
       tipo,
-      quantidade: Number(qtd),
+      quantidade: quantidadeMov,
       custo_unitario: custo ? Number(custo) : null,
       observacao: obs.trim() || null,
       origem: "manual",
@@ -306,7 +329,11 @@ function NovaMovDialog({ open, onOpenChange }: { open: boolean; onOpenChange: (v
     }
     const { error } = await (supabase as any).from("estoque_movimentacoes").insert(payload);
     if (error) return toast.error(friendlyError(error));
-    toast.success("Movimentação registrada com sucesso");
+    toast.success(
+      tipo === "ajuste"
+        ? `Estoque ajustado para ${valor} unidade(s)`
+        : "Movimentação registrada com sucesso",
+    );
     qc.invalidateQueries({ queryKey: ["vw_estoque_saldo"] });
     qc.invalidateQueries({ queryKey: ["vw_pecas_reposicao"] });
     qc.invalidateQueries({ queryKey: ["estoque_movimentacoes"] });
@@ -330,11 +357,29 @@ function NovaMovDialog({ open, onOpenChange }: { open: boolean; onOpenChange: (v
                 <option value="ajuste">Ajuste de inventário</option>
                 <option value="troca">Troca (substituição)</option>
               </select>
-              <p className="text-[10px] text-muted-foreground mt-1">Troca debita o estoque do componente substituído.</p>
+              <p className="text-[10px] text-muted-foreground mt-1">
+                {tipo === "ajuste"
+                  ? "Define o saldo final em estoque (aceita 0 para zerar)."
+                  : "Troca debita o estoque do componente substituído."}
+              </p>
             </div>
             <div>
-              <Label>Quantidade *</Label>
-              <Input type="number" min={1} value={qtd} onChange={(e) => setQtd(Number(e.target.value))} />
+              <Label>{tipo === "ajuste" ? "Novo saldo *" : "Quantidade *"}</Label>
+              <Input
+                type="number"
+                min={tipo === "ajuste" ? 0 : 1}
+                step={1}
+                value={qtd}
+                onChange={(e) => setQtd(e.target.value)}
+              />
+              {tipo === "ajuste" && saldoAtual !== null && (
+                <p className="text-[10px] text-muted-foreground mt-1">
+                  Saldo atual: <strong>{saldoAtual}</strong>
+                  {qtd.trim() !== "" && Number.isFinite(Number(qtd)) && Number(qtd) >= 0 && (
+                    <> → ficará com <strong>{Number(qtd)}</strong></>
+                  )}
+                </p>
+              )}
             </div>
           </div>
           <div>
