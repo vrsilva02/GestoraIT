@@ -1,7 +1,9 @@
+import { useEffect } from "react";
 import { Link } from "@tanstack/react-router";
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Bell } from "lucide-react";
 import { supabase } from "@/integrations/supabase/client";
+import { useAuth } from "@/lib/auth";
 import { Button } from "@/components/ui/button";
 import { toast } from "sonner";
 import {
@@ -14,6 +16,7 @@ import { cn } from "@/lib/utils";
 
 type Item = {
   id: string;
+  notificationId?: string;
   titulo: string;
   descricao: string;
   severidade: "critico" | "alto" | "medio";
@@ -36,9 +39,10 @@ function useAlertasCount() {
       for (const n of (nt.data ?? []) as any[]) {
         out.push({
           id: `n-${n.id}`,
+          notificationId: n.id,
           titulo: n.title,
           descricao: n.message,
-          severidade: "medio",
+          severidade: n.type === "os_new" ? "alto" : "medio",
           link: "/ordens-servico",
         });
       }
@@ -93,9 +97,47 @@ const sevLabel: Record<Item["severidade"], string> = {
 };
 
 export function NotificationsBell() {
+  const { user } = useAuth();
+  const qc = useQueryClient();
   const { data = [] } = useAlertasCount();
   const total = data.length;
   const preview = data.slice(0, 6);
+
+  useEffect(() => {
+    if (!user?.id) return;
+    const channel = supabase
+      .channel(`user-notifications-${user.id}`)
+      .on(
+        "postgres_changes",
+        {
+          event: "INSERT",
+          schema: "public",
+          table: "user_notifications",
+          filter: `user_id=eq.${user.id}`,
+        },
+        (payload) => {
+          const row = payload.new as { title?: string; message?: string; type?: string } | null;
+          qc.invalidateQueries({ queryKey: ["alertas", "bell"] });
+          if (row?.title) {
+            toast.info(row.title, {
+              description: row.message,
+              duration: 8000,
+            });
+          }
+        },
+      )
+      .subscribe();
+
+    return () => {
+      void supabase.removeChannel(channel);
+    };
+  }, [user?.id, qc]);
+
+  async function markOneRead(notificationId?: string) {
+    if (!notificationId) return;
+    await supabase.from("user_notifications").update({ read: true }).eq("id", notificationId);
+    qc.invalidateQueries({ queryKey: ["alertas", "bell"] });
+  }
 
   return (
     <Popover>
@@ -120,6 +162,7 @@ export function NotificationsBell() {
                 className="text-[10px] h-6 px-2"
                 onClick={async () => {
                   await supabase.from("user_notifications").update({ read: true }).eq("read", false);
+                  qc.invalidateQueries({ queryKey: ["alertas", "bell"] });
                   toast.success("Notificações marcadas como lidas");
                 }}
               >
@@ -138,7 +181,13 @@ export function NotificationsBell() {
             <ul className="divide-y">
               {preview.map((a) => (
                 <li key={a.id} className={cn("border-l-2 px-3 py-2 text-sm", sevStyles[a.severidade])}>
-                  <Link to={a.link} className="block hover:underline">
+                  <Link
+                    to={a.link}
+                    className="block hover:underline"
+                    onClick={() => {
+                      if (a.notificationId) void markOneRead(a.notificationId);
+                    }}
+                  >
                     <div className="flex items-start justify-between gap-2">
                       <span className="font-medium leading-tight">{a.titulo}</span>
                       <span className="shrink-0 text-[10px] uppercase tracking-wide text-muted-foreground">
