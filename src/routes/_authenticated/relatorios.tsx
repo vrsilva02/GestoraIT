@@ -21,6 +21,7 @@ import { useAuth } from "@/lib/auth";
 import { useConfirm } from "@/components/confirm-dialog";
 import { useRealtimeInvalidate } from "@/hooks/use-realtime-invalidate";
 import { isAtivoSemSoftware } from "@/lib/ativos-opcoes";
+import { fetchAll } from "@/lib/fetch-all";
 
 export const Route = createFileRoute("/_authenticated/relatorios")({
   component: Page,
@@ -80,7 +81,7 @@ const REPORT_META: Record<ReportType, { title: string; desc: string; usesFilters
   },
   gap_edr: {
     title: "Ativos sem cobertura de EDR (Kaspersky)",
-    desc: "Ativos ativos que não possuem licença EDR vinculada.",
+    desc: "Ativos em uso que não possuem licença EDR vinculada (exclui Nobreak e Monitor).",
     usesFilters: ["statusAtivo", "unidadeId"],
   },
   ordens_servico: {
@@ -253,10 +254,15 @@ function FiltersCard({
           {uses.includes("statusAtivo") && (
             <div>
               <Label>Status do ativo</Label>
-              <Select value={filters.statusAtivo ?? "ativo"} onValueChange={(v) => set("statusAtivo", v)}>
+              <Select value={filters.statusAtivo ?? "em_uso"} onValueChange={(v) => set("statusAtivo", v)}>
                 <SelectTrigger><SelectValue /></SelectTrigger>
                 <SelectContent>
-                  {["ativo", "manutencao", "estoque", "baixado"].map((s) => <SelectItem key={s} value={s}>{s}</SelectItem>)}
+                  <SelectItem value="em_uso">Em uso</SelectItem>
+                  <SelectItem value="estoque">Em estoque</SelectItem>
+                  <SelectItem value="manutencao">Manutenção</SelectItem>
+                  <SelectItem value="solicitado">Solicitado</SelectItem>
+                  <SelectItem value="baixado">Baixado</SelectItem>
+                  <SelectItem value="todos">Todos</SelectItem>
                 </SelectContent>
               </Select>
             </div>
@@ -422,27 +428,53 @@ async function runReport(tipo: ReportType, f: Filters): Promise<{ columns: strin
       };
     }
   } else if (tipo === "gap_edr") {
-    let q = supabase.from("ativos").select("id, hostname, tipo, categoria, status_ciclo_vida, unidade_id, unidades(nome)");
-    q = q.eq("status_ciclo_vida", f.statusAtivo ?? "ativo");
-    if (f.unidadeId) q = q.eq("unidade_id", f.unidadeId);
-    
-    const { data: ativos, error: ativosErr } = await q;
+    const rawStatus = f.statusAtivo ?? "em_uso";
+    const statusFiltro = rawStatus === "ativo" ? "em_uso" : rawStatus;
+
+    const { data: ativos, error: ativosErr } = await fetchAll<any>(
+      "ativos",
+      "id, hostname, numero_patrimonio, tipo, categoria, setor, status_ciclo_vida, unidade_id, unidades(nome), clientes(nome)",
+      (q) => {
+        if (statusFiltro === "estoque") q = q.in("status_ciclo_vida", ["estoque", "em_estoque"]);
+        else if (statusFiltro === "manutencao") q = q.in("status_ciclo_vida", ["manutencao", "em_manutencao"]);
+        else if (statusFiltro !== "todos") q = q.eq("status_ciclo_vida", statusFiltro);
+        if (f.unidadeId) q = q.eq("unidade_id", f.unidadeId);
+        return q.order("hostname");
+      },
+    );
     if (ativosErr) throw new Error(`Erro ao buscar ativos: ${ativosErr.message}`);
 
-    const { data: aloc, error: alocErr } = await supabase
-      .from("alocacoes")
-      .select("ativo_id, licencas!inner(produtos_catalogo!inner(categoria))")
-      .is("data_fim", null)
-      .eq("licencas.produtos_catalogo.categoria", "EDR");
-    
+    const { data: aloc, error: alocErr } = await fetchAll<any>(
+      "alocacoes",
+      "ativo_id, licencas!inner(produtos_catalogo!inner(categoria))",
+      (q) => q.is("data_fim", null).eq("licencas.produtos_catalogo.categoria", "EDR"),
+    );
     if (alocErr) throw new Error(`Erro ao buscar alocações EDR: ${alocErr.message}`);
+
+    const statusLabel: Record<string, string> = {
+      em_uso: "Em uso",
+      estoque: "Em estoque",
+      em_estoque: "Em estoque",
+      manutencao: "Manutenção",
+      em_manutencao: "Manutenção",
+      solicitado: "Solicitado",
+      baixado: "Baixado",
+    };
 
     const cobertos = new Set((aloc ?? []).map((a: any) => a.ativo_id));
     const sem = (ativos ?? []).filter((a: any) => !cobertos.has(a.id) && !isAtivoSemSoftware(a));
-    
+
     result = {
-      columns: ["Hostname", "Tipo", "Unidade", "Status"],
-      rows: sem.map((a: any) => [a.hostname, a.tipo, a.unidades?.nome ?? "—", a.status_ciclo_vida]),
+      columns: ["Hostname", "Patrimônio", "Tipo", "Cliente", "Unidade", "Setor", "Status"],
+      rows: sem.map((a: any) => [
+        a.hostname ?? "—",
+        a.numero_patrimonio ?? "—",
+        a.tipo ?? "—",
+        a.clientes?.nome ?? "—",
+        a.unidades?.nome ?? "—",
+        a.setor ?? "—",
+        statusLabel[a.status_ciclo_vida] ?? a.status_ciclo_vida ?? "—",
+      ]),
     };
   } else if (tipo === "ordens_servico") {
     let q = supabase
